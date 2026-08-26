@@ -2994,6 +2994,48 @@ class TestModels(unittest.TestCase):
                 "v_head_dim": 16,
             },
             {
+                "model_type": "kimi_k3",
+                "vocab_size": 1000,
+                "num_hidden_layers": 4,
+                "text_config": {
+                    "model_type": "kimi_linear",
+                    "vocab_size": 1000,
+                    "hidden_size": 64,
+                    "num_hidden_layers": 4,
+                    "num_attention_heads": 2,
+                    "num_key_value_heads": 2,
+                    "intermediate_size": 96,
+                    "rms_norm_eps": 1e-5,
+                    "hidden_act": "situ",
+                    "activation_situ_beta": 4.0,
+                    "activation_situ_linear_beta": 25.0,
+                    "linear_attn_config": {
+                        "kda_layers": [1, 2, 3],
+                        "full_attn_layers": [4],
+                        "num_heads": 2,
+                        "head_dim": 32,
+                        "short_conv_kernel_size": 4,
+                        "gate_lower_bound": -5.0,
+                        "use_full_rank_gate": True,
+                    },
+                    "num_experts": 8,
+                    "moe_intermediate_size": 32,
+                    "q_lora_rank": 24,
+                    "kv_lora_rank": 16,
+                    "qk_nope_head_dim": 16,
+                    "qk_rope_head_dim": 8,
+                    "v_head_dim": 16,
+                    "mla_use_nope": True,
+                    "mla_use_output_gate": True,
+                    "num_experts_per_token": 2,
+                    "num_shared_experts": 1,
+                    "first_k_dense_replace": 1,
+                    "routed_expert_hidden_size": 32,
+                    "latent_moe_use_norm": True,
+                    "attn_res_block_size": 2,
+                },
+            },
+            {
                 "model_type": "afmoe",
                 "vocab_size": 1000,
                 "hidden_size": 128,
@@ -3291,6 +3333,48 @@ class TestModels(unittest.TestCase):
                 y_c, st_c = gated_delta_kernel(q, k, v, a, b, A_log, dt_bias, state)
                 self.assertTrue(mx.allclose(y_op, y_c, rtol=1e-4, atol=1e-4))
                 self.assertTrue(mx.allclose(st_op, st_c, rtol=1e-4, atol=1e-4))
+
+    def test_gated_delta_kimi_k3_kernel_parity(self):
+        mx.random.seed(7)
+        batch, length, heads, head_dim = 1, 4, 2, 128
+        raw_q = mx.random.normal((batch, length, heads, head_dim))
+        raw_k = mx.random.normal((batch, length, heads, head_dim))
+        v = mx.random.normal((batch, length, heads, head_dim))
+        a = mx.random.normal((batch, length, heads, head_dim))
+        b = mx.random.normal((batch, length, heads))
+        A_log = mx.log(mx.random.uniform(low=1.0, high=16.0, shape=(heads, 1)))
+        dt_bias = mx.zeros((heads, head_dim))
+
+        eps = 1e-6 / head_dim
+        scale = head_dim**-0.5
+        q = (scale**2) * mx.fast.rms_norm(raw_q, None, eps)
+        k = scale * mx.fast.rms_norm(raw_k, None, eps)
+
+        output_ops, state_ops = gated_delta_update(
+            q,
+            k,
+            v,
+            a,
+            b,
+            A_log,
+            dt_bias,
+            use_kernel=False,
+            lower_bound=-5.0,
+        )
+        output_kernel, state_kernel = gated_delta_update(
+            q,
+            k,
+            v,
+            a,
+            b,
+            A_log,
+            dt_bias,
+            use_kernel=True,
+            lower_bound=-5.0,
+        )
+
+        self.assertTrue(mx.allclose(output_ops, output_kernel, rtol=2e-4, atol=2e-5))
+        self.assertTrue(mx.allclose(state_ops, state_kernel, rtol=2e-4, atol=2e-5))
 
     def test_gated_delta_precision(self):
         mx.random.seed(42)

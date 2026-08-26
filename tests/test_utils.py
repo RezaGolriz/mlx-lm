@@ -1,5 +1,6 @@
 # Copyright © 2024 Apple Inc.
 
+import json
 import os
 import tempfile
 import unittest
@@ -123,6 +124,104 @@ class TestUtils(unittest.TestCase):
         self.assertTrue(hasattr(model, "custom_attribute"))
         self.assertEqual(model.custom_attribute, "This is a custom model")
         self.assertTrue(hasattr(model, "qwenWeights"))
+
+    def test_load_compressed_tensors_quantization_formats(self):
+        class ModelArgs:
+            @classmethod
+            def from_dict(cls, config):
+                return cls()
+
+        class Model(nn.Module):
+            def __init__(self, args):
+                super().__init__()
+                self.linear = nn.Linear(64, 32, bias=False)
+
+            def __call__(self, x):
+                return self.linear(x)
+
+            def sanitize(self, weights):
+                packed_key = "linear.weight_packed"
+                if packed_key in weights:
+                    weights["linear.weight"] = weights.pop(packed_key).view(mx.uint32)
+                    weights["linear.scales"] = weights.pop("linear.weight_scale")
+                return weights
+
+        def get_model_classes(config):
+            return Model, ModelArgs
+
+        cases = (
+            ("mxfp4-pack-quantized", "mxfp4", 32),
+            ("nvfp4-pack-quantized", "nvfp4", 16),
+            ("pack-quantized", "affine", 32),
+            (None, "affine", 32),
+        )
+        mx.random.seed(0)
+        weight = mx.random.normal((32, 64))
+        inputs = mx.random.normal((2, 64))
+
+        for quantization_format, mode, group_size in cases:
+            with self.subTest(quantization_format=quantization_format):
+                quantized = mx.quantize(
+                    weight,
+                    group_size=group_size,
+                    bits=4,
+                    mode=mode,
+                )
+                names = ("weight", "scales", "biases")[: len(quantized)]
+                native_weights = {
+                    f"linear.{name}": value for name, value in zip(names, quantized)
+                }
+                if mode == "mxfp4":
+                    weights = {
+                        "linear.weight_packed": quantized[0].view(mx.uint8),
+                        "linear.weight_scale": quantized[1],
+                    }
+                else:
+                    weights = native_weights
+
+                with tempfile.TemporaryDirectory(dir=self.test_dir) as model_dir:
+                    model_path = Path(model_dir)
+                    with open(model_path / "config.json", "w") as f:
+                        quantization_config = {"quant_method": "compressed-tensors"}
+                        if quantization_format is not None:
+                            quantization_config["format"] = quantization_format
+                        json.dump(
+                            {
+                                "model_type": "test",
+                                "quantization_config": quantization_config,
+                            },
+                            f,
+                        )
+                    mx.save_safetensors(str(model_path / "model.safetensors"), weights)
+
+                    model, config = utils.load_model(
+                        model_path, get_model_classes=get_model_classes
+                    )
+
+                self.assertIsInstance(model.linear, nn.QuantizedLinear)
+                self.assertEqual(model.linear.mode, mode)
+                self.assertEqual(model.linear.group_size, group_size)
+                self.assertEqual(model.linear.bits, 4)
+                self.assertEqual(config["quantization"]["mode"], mode)
+                for name, value in native_weights.items():
+                    parameter = name.rsplit(".", 1)[-1]
+                    self.assertTrue(
+                        mx.array_equal(getattr(model.linear, parameter), value)
+                    )
+
+                expected_weight = mx.dequantize(
+                    *quantized,
+                    group_size=group_size,
+                    bits=4,
+                    mode=mode,
+                )
+                expected = inputs @ expected_weight.T
+                actual = model(inputs)
+                max_abs_diff = float(mx.max(mx.abs(actual - expected)))
+                self.assertTrue(
+                    mx.allclose(actual, expected, rtol=1e-4, atol=1e-4),
+                    f"{quantization_format=} {max_abs_diff=}",
+                )
 
     def test_load_model_gemma4_with_per_layer_projection_quantization(self):
         from mlx_lm.models import gemma4

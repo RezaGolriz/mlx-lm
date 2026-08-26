@@ -654,6 +654,12 @@ class ResponseGenerator:
         # From normal to stop
         transitions["normal"] = list(common_stops)
 
+        for marker in getattr(tokenizer, "structural_markers", ()):
+            tokens = tuple(tokenizer.encode(marker, add_special_tokens=False))
+            if tokens:
+                transitions["normal"].append((tokens, "normal"))
+                sequences[tokens] = marker
+
         # Reasoning related transitions
         if tokenizer.has_thinking:
             ts = tokenizer.think_start_tokens

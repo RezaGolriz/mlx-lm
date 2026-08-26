@@ -93,6 +93,32 @@ class MockCache:
 
 
 class TestProcessControlTokens(unittest.TestCase):
+    def test_structural_markers_are_normal_state_transitions(self):
+        generator = object.__new__(ResponseGenerator)
+        generator._state_machine_cache = {}
+
+        token_map = {"<open>": [10, 11], "<close>": [12, 13]}
+        tokenizer = types.SimpleNamespace(
+            eos_token_ids={99},
+            convert_ids_to_tokens=lambda token: str(token),
+            encode=lambda marker, add_special_tokens=False: token_map[marker],
+            structural_markers=("<open>", "<close>"),
+            has_thinking=False,
+            has_tool_calling=False,
+        )
+
+        state_machine, sequences = generator._make_state_machine(
+            "model", tokenizer, [], "normal"
+        )
+        state = state_machine.make_state()
+        state, matched, current = state_machine.match(state, 10)
+        self.assertIsNone(matched)
+        state, matched, current = state_machine.match(state, 11)
+
+        self.assertEqual(current, "normal")
+        self.assertEqual(matched, (10, 11))
+        self.assertEqual(sequences[matched], "<open>")
+
     @staticmethod
     def _r(text, state, match=None):
         return Response(text, 0, state, match, 0.0, None, ())
